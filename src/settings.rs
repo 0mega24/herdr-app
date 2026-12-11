@@ -370,6 +370,8 @@ pub struct Person {
     /// How big the whole app is drawn (1 = as designed). The zoom keys change it.
     pub zoom: f32,
     pub sounds: Sounds,
+    #[serde(skip_serializing_if = "NotificationDelivery::is_in_app")]
+    pub notifications: NotificationDelivery,
     /// The herdr-core to use, when it isn't where Herdr looks (core_bin.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub core: Option<String>,
@@ -414,6 +416,11 @@ pub struct Person {
     pub pane_scrollbars: bool,
     /// Minimum terminal text contrast ratio; 1 leaves program colors unchanged.
     pub minimum_contrast: f32,
+    /// The terminals' cursor until a program sets its own (Ghostty's `cursor-style`).
+    #[serde(skip_serializing_if = "CursorStyle::is_block")]
+    pub cursor_style: CursorStyle,
+    /// Blink the cursor until a program sets its own (Ghostty's `cursor-style-blink`).
+    pub cursor_blink: bool,
     /// macOS Option sends Alt shortcuts, or follows the keyboard layout.
     #[serde(skip_serializing_if = "OptionAsAlt::is_auto")]
     pub option_as_alt: OptionAsAlt,
@@ -461,6 +468,22 @@ impl Appearance {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorStyle {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+    BlockHollow,
+}
+
+impl CursorStyle {
+    fn is_block(&self) -> bool {
+        *self == Self::Block
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OptionAsAlt {
     #[default]
@@ -486,6 +509,7 @@ impl Default for Person {
         Person {
             zoom: 1.0,
             sounds: Sounds::default(),
+            notifications: NotificationDelivery::default(),
             core: None,
             wsl: None,
             font: None,
@@ -503,6 +527,8 @@ impl Default for Person {
             copy_on_select: true,
             pane_scrollbars: true,
             minimum_contrast: 1.0,
+            cursor_style: CursorStyle::Block,
+            cursor_blink: false,
             option_as_alt: OptionAsAlt::Auto,
             appearance: Appearance::System,
             updates: UpdateMode::Auto,
@@ -510,6 +536,20 @@ impl Default for Person {
             colors: BTreeMap::new(),
             layouts: serde_json::Value::Null,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationDelivery {
+    #[default]
+    InApp,
+    System,
+}
+
+impl NotificationDelivery {
+    fn is_in_app(&self) -> bool {
+        *self == Self::InApp
     }
 }
 
@@ -554,6 +594,8 @@ pub struct Settings {
     pub clipboard_write: bool,
     pub copy_on_select: bool,
     pub minimum_contrast: f32,
+    pub cursor_style: CursorStyle,
+    pub cursor_blink: bool,
     pub option_as_alt: OptionAsAlt,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wsl: Option<String>,
@@ -605,6 +647,8 @@ impl Default for Settings {
             clipboard_write: true,
             copy_on_select: true,
             minimum_contrast: 1.0,
+            cursor_style: CursorStyle::Block,
+            cursor_blink: false,
             option_as_alt: OptionAsAlt::Auto,
             wsl: crate::wsl::active().map(str::to_owned),
             sounds: Sounds::default(),
@@ -652,6 +696,8 @@ impl Settings {
             clipboard_write: person.clipboard_write,
             copy_on_select: person.copy_on_select,
             minimum_contrast: person.minimum_contrast,
+            cursor_style: person.cursor_style,
+            cursor_blink: person.cursor_blink,
             option_as_alt: person.option_as_alt,
             wsl: d.wsl,
         }
@@ -1299,6 +1345,18 @@ mod tests {
     }
 
     #[test]
+    fn cursor_style_and_blink_default_to_a_steady_block_and_round_trip() {
+        let default: Person = serde_json::from_str("{}").unwrap();
+        assert_eq!((default.cursor_style, default.cursor_blink), (CursorStyle::Block, false));
+        assert_eq!(serde_json::to_value(&default).unwrap().get("cursor_style"), None);
+        let person: Person = serde_json::from_str(r#"{"cursor_style":"block_hollow","cursor_blink":true}"#).unwrap();
+        let settings = Settings::compose(&person, &crate::layout::Look::default(), true);
+        assert_eq!((settings.cursor_style, settings.cursor_blink), (CursorStyle::BlockHollow, true));
+        assert_eq!(serde_json::to_value(&person).unwrap()["cursor_style"], "block_hollow");
+        assert!(serde_json::from_str::<Person>(r#"{"cursor_style":"beam"}"#).is_err());
+    }
+
+    #[test]
     fn program_clipboard_writes_default_on_and_can_be_disabled() {
         let default: Person = serde_json::from_str("{}").unwrap();
         assert!(default.clipboard_write);
@@ -1342,12 +1400,25 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, updates: UpdateMode::Off, notifications: NotificationDelivery::System, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), cursor_style: CursorStyle::Bar, ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
         let missing: Vec<&String> = keys.iter().filter(|k| !section.contains(&format!("`{k}`"))).collect();
         assert!(missing.is_empty(), "defaults/AGENTS.md (## The person) doesn't explain: {missing:?}");
+    }
+
+    #[test]
+    fn notification_delivery_round_trips_and_defaults_to_in_app() {
+        let default = parse_person("{}").unwrap();
+        assert_eq!(default.notifications, NotificationDelivery::InApp);
+        assert_eq!(serde_json::to_value(default).unwrap().get("notifications"), None);
+
+        let in_app = parse_person(r#"{"notifications":"in_app"}"#).unwrap();
+        assert_eq!(in_app.notifications, NotificationDelivery::InApp);
+        let system = parse_person(r#"{"notifications":"system"}"#).unwrap();
+        assert_eq!(system.notifications, NotificationDelivery::System);
+        assert_eq!(serde_json::to_value(system).unwrap()["notifications"], "system");
     }
 
     #[test]
